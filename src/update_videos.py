@@ -2,11 +2,19 @@
 
     python3 src/update_videos.py
     python3 src/update_videos.py --feed FILE    read a saved copy of the feed instead, for testing
+    python3 src/update_videos.py --feed FILE --gone ID,ID    also pretend YouTube says these are deleted
 
 Reads the channel's public feed. Any video that is not in the list yet is added with the next episode
 number, and its thumbnail is saved under img/. For videos already in the list, the title and the
 automatic blurb are refreshed. The fields written by hand are never touched: display_title, blurb
 and hide.
+
+A video that was deleted from YouTube is taken out of the list, with its thumbnail. The feed only lists
+the newest videos, so a video missing from it is not proof of anything: each one is asked about by id,
+and only a clear "not found", given twice, counts. Three cautions keep a YouTube hiccup from emptying
+the page: any other answer leaves the video alone, a video with a written page (a slug) is never
+removed here and only gets a warning, and a run that would remove more than MAX_REMOVALS videos
+removes none.
 
 YouTube's feed is sometimes unavailable for hours. When it cannot be read, the script changes nothing,
 says so, and still ends normally, so the next scheduled run simply tries again.
@@ -33,6 +41,7 @@ NS = {
 VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 CHANNEL_ID = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
 AGENT = "arun-personalwebsite-video-updater"
+MAX_REMOVALS = 2
 
 
 def fetch(url, limit, tries=3, retry_missing=False):
@@ -99,6 +108,51 @@ def read_feed(channel_id, saved=None):
     return found
 
 
+def on_youtube(vid):
+    """True if YouTube still has the video, False if it says twice that it is not found, None if unsure."""
+    url = "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D" + vid
+    for attempt in range(2):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": AGENT})
+            with urllib.request.urlopen(req, timeout=30) as res:
+                res.read(100_000)
+            return True
+        except urllib.error.HTTPError as err:
+            if err.code != 404:
+                return None
+        except Exception:
+            return None
+        if attempt == 0:
+            time.sleep(5)
+    return False
+
+
+def remove_deleted(videos, feed, check):
+    """Take videos that YouTube no longer has out of the list. Returns how many were removed."""
+    listed = {item["id"] for item in feed}
+    gone = [v for v in videos if v["id"] not in listed and check(v["id"]) is False]
+    if not gone:
+        return 0
+    if len(gone) > MAX_REMOVALS:
+        print("::warning::YouTube reports %d videos as deleted at once (%s). That is more than %d, so "
+              "nothing was removed. Take them out of src/videos.json by hand if it is true."
+              % (len(gone), ", ".join(v["id"] for v in gone), MAX_REMOVALS))
+        return 0
+    removed = 0
+    for video in gone:
+        if video.get("slug"):
+            print("::warning::Episode %s (%s) was deleted from YouTube but has a written page, so it was "
+                  "left in place. Remove it by hand." % (video.get("episode"), video["id"]))
+            continue
+        videos.remove(video)
+        thumb = ROOT / "img" / ("yt-%s.jpg" % video["id"])
+        if video.get("thumb") == "img/" + thumb.name and thumb.is_file():
+            thumb.unlink()
+        removed += 1
+        print("Removed episode %s, deleted from YouTube: %s" % (video.get("episode"), video.get("title")))
+    return removed
+
+
 def save_thumbnail(vid):
     """Save the best thumbnail YouTube has. The page crops it to the upright title card."""
     for name in ("maxresdefault", "sddefault", "hqdefault"):
@@ -141,6 +195,16 @@ def main():
                 video[key] = item[key]
                 changed = True
 
+    if "--gone" in sys.argv:
+        pretend = set(sys.argv[sys.argv.index("--gone") + 1].split(","))
+        check = lambda vid: vid not in pretend
+    elif saved:
+        check = lambda vid: None  # a saved feed is a test: do not ask YouTube
+    else:
+        check = on_youtube
+    removed = remove_deleted(videos, feed, check)
+    changed = changed or removed > 0
+
     added = 0
     next_episode = max([v.get("episode", 0) for v in videos] or [0]) + 1
     for item in sorted((i for i in feed if i["id"] not in known), key=lambda i: i["published"]):
@@ -159,7 +223,8 @@ def main():
     if changed:
         videos.sort(key=lambda v: v.get("episode", 0))
         LEDGER.write_text(json.dumps(ledger, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print("%d videos in the list, %d new, list %s." % (len(videos), added, "updated" if changed else "unchanged"))
+    print("%d videos in the list, %d new, %d removed, list %s."
+          % (len(videos), added, removed, "updated" if changed else "unchanged"))
     return 0
 
 
