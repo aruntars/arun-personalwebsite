@@ -1,7 +1,8 @@
 name: Update videos
 
-# Every hour, read the YouTube channel feed. If there is a new video, add it to src/videos.json,
-# rebuild index.html and commit both to main, which publishes the site. YouTube's feed is sometimes
+# Every hour, read the YouTube channel feed. If there is a new video, add it to src/videos.json. If a
+# video was deleted from YouTube, take it out. Then rebuild index.html and commit to main, which
+# publishes the site. YouTube's feed is sometimes
 # unavailable for hours, so a run that cannot read it changes nothing and the next run tries again.
 # The minute is off the hour on purpose: GitHub starts scheduled runs late when many are due at once.
 
@@ -37,13 +38,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ -z "$(git status --porcelain)" ]; then
-            echo "No new videos. Nothing to publish."
+            echo "No new or deleted videos. Nothing to publish."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add src/videos.json index.html img series
-          git commit -m "Update the series with the latest videos"
+          git commit -m "Update the series to match the YouTube channel"
           git push
           gh api -X POST "repos/${GITHUB_REPOSITORY}/pages/builds" > /dev/null \
             || echo "The extra Pages build request was not accepted. The push itself still triggers a build."

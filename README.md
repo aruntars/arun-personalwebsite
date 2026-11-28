@@ -119,6 +119,9 @@ scrolls.
 
 - `src/videos.json` is the list of every video seen so far, with its episode number.
 - `src/update_videos.py` reads the channel feed and adds new videos to the list, with a thumbnail under `img/`.
+  It also takes out a video that was deleted from YouTube, once YouTube has said "not found" for it twice.
+  It never removes a video that has a written page, and it removes nothing when more than two look deleted
+  in one run. Both cases print a warning in the run's log, and the video is then removed by hand.
 - `.github/workflows/update-videos.yml` runs that script every hour, rebuilds `index.html` and `series/`,
   and commits to `main` when something changed. The commit publishes the site. It can also be run by hand from the
   Actions tab.
